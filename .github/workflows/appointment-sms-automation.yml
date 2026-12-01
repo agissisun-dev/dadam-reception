@@ -1,0 +1,52 @@
+name: Appointment SMS automation safeguards
+on:
+  pull_request:
+  push:
+    branches: [main, "aside/appointment-sms-*"]
+permissions:
+  contents: read
+concurrency:
+  group: appointment-sms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Changed SMS file lint
+        run: npx eslint lib/appointmentAutomation.ts lib/appointmentAutomation.test.ts lib/appointmentBooking.ts lib/appointmentPhone.ts lib/appointmentPhone.test.ts lib/appointmentNotify.ts lib/appointments.ts lib/appointments.test.ts lib/types.ts app/appointments/page.tsx app/api/appointments/remind/route.ts app/api/appointments/remind/route.test.ts lib/sms.ts lib/sms.test.ts lib/smsServer.ts lib/smsServer.test.ts app/api/sms/route.ts
+      - run: npx tsc --noEmit
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: example-anon-key
+  isolated-database:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Synthetic SQL regression suites (no production connection)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/sms-db" --no-save --ignore-scripts @electric-sql/pglite@0.5.16
+          export PGLITE_MODULE="file://$RUNNER_TEMP/sms-db/node_modules/@electric-sql/pglite/dist/index.js"
+          node scripts/test-hospital-sms-db.mjs
+          node scripts/test-v22-manual-compat.mjs
+          node scripts/test-v22-v12-compat.mjs
+          node scripts/test-v22-appointment-sms-db.mjs
+      - name: Real parallel-session local PostgreSQL checks
+        run: PATH="$(pg_config --bindir):$PATH" bash scripts/test-v22-concurrency.sh
+  native-localhost-only:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and synthetic native checks (no host installation or provider calls)
+        shell: powershell
+        run: .\relay\windows\build-setup.ps1

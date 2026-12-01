@@ -1,7 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { smsType, validateSmsRequest } from "@/lib/smsRules";
 import { normalizePhone } from "@/lib/phone";
-import { NOT_CONFIGURED, resolveRecipient, smsConfig, solapiSend, writeSmsLog } from "@/lib/smsServer";
+import { NOT_CONFIGURED, appointmentAutomationSendDecision, appointmentManualOriginDecision, parseManualConfirmed, resolveRecipient, smsConfig, solapiSend, writeSmsLog } from "@/lib/smsServer";
+import { parseAppointmentAutomationStatus } from "@/lib/appointmentAutomation";
 
 /**
  * 화면에서 문자 보내기 (해피콜·주간 관리 줄, 예약 자동 안내). 업체 키는 lib/smsServer.ts가 서버에서만 읽는다.
@@ -38,6 +39,16 @@ async function currentClinic(sb: SupabaseClient): Promise<"S" | "N" | null> {
   return !error && (data === "S" || data === "N") ? data : null;
 }
 
+async function appointmentSendAllowed(sb: SupabaseClient, appointmentId: number, clinic: "S" | "N", manualConfirmed: boolean): Promise<{ allowed: true } | { allowed: false; error: string }> {
+  const { data, error } = await sb.rpc("sms_appointment_auto_status", { p_appointment_id: appointmentId });
+  if (error) return { allowed: false, error: "예약 자동 문자 상태를 확인할 수 없습니다. 중복 발송 방지를 위해 보내지 않았습니다." };
+  try {
+    return appointmentAutomationSendDecision(parseAppointmentAutomationStatus(data, clinic), manualConfirmed);
+  } catch {
+    return { allowed: false, error: "예약 자동 문자 상태를 확인할 수 없습니다. 중복 발송 방지를 위해 보내지 않았습니다." };
+  }
+}
+
 /** Configuration only: never represents approval, balance or delivery verification. */
 export async function GET(request: Request) {
   const sb = await clientForLogin(request);
@@ -64,6 +75,8 @@ export async function POST(request: Request) {
   const clinic = await currentClinic(sb);
   if (!clinic) return reply(403, { error: "병원 연결을 확인하지 못했습니다." });
   const extra = input as Record<string, unknown>;
+  const manual = parseManualConfirmed(extra.manualConfirmed);
+  if (!manual.ok) return reply(400, { error: "manualConfirmed 값이 올바르지 않습니다." });
   if (extra.recontactId !== undefined || extra.purpose !== undefined) {
     if (clinic !== "S" || typeof extra.recontactId !== "number" || !Number.isInteger(extra.recontactId) || extra.recontactId <= 0
       || (extra.purpose !== "initial" && extra.purpose !== "followup")) return reply(403, { error: "재진콜 발송 요청을 확인하지 못했습니다." });
@@ -90,6 +103,14 @@ export async function POST(request: Request) {
   if (!who.ok) {
     await writeSmsLog(sb, { ...base, ok: false, error: who.refused, message_id: null });
     return reply(403, { error: who.refused });
+  }
+
+  // Cached pages lack manualConfirmed and may still call the retired automatic path. Never let them send appointment SMS.
+  const origin = appointmentManualOriginDecision(appointmentId, manual.manualConfirmed);
+  if (!origin.allowed) return reply(409, { error: origin.error });
+  if (appointmentId > 0) {
+    const automation = await appointmentSendAllowed(sb, appointmentId, clinic, true);
+    if (!automation.allowed) return reply(409, { error: automation.error });
   }
 
   const cfg = smsConfig(clinic);

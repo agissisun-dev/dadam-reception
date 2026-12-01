@@ -1,5 +1,5 @@
 import { getSupabase } from "./supabaseClient";
-import { normalizePhone } from "./phone";
+import { appointmentPhoneForStorage } from "./appointmentPhone";
 import { DEFAULT_REMIND_BODY } from "./appointmentNotifyRules";
 import { LEGACY_NOTIFY_BODIES, LEGACY_NOTIFY_BODY, defaultNotifyBody, hasDateTimePlaceholders } from "./appointmentRules";
 import { fetchCurrentClinic } from "./clinic";
@@ -84,11 +84,14 @@ export type NewAppointment = {
   happy_call_id?: number | null;
   ledger_entry_id?: number | null;
   staff_name: string;
+  /** New automatic SMS intents require an explicit UI recipient confirmation. Defaults fail closed. */
+  sms_recipient_verified?: boolean;
 };
 
 export async function createAppointment(a: NewAppointment): Promise<Appointment> {
   const name = a.patient_name.trim();
   if (!name) throw new Error("이름을 적어 주세요.");
+  const appointmentPhone = appointmentPhoneForStorage(a.phone);
   const { data, error } = await getSupabase()
     .from("appointments")
     .insert({
@@ -97,7 +100,8 @@ export async function createAppointment(a: NewAppointment): Promise<Appointment>
       kind: a.kind,
       patient_id: a.patient_id,
       patient_name: name,
-      phone: a.phone ? normalizePhone(a.phone) || null : null,
+      phone: appointmentPhone.phone,
+      sms_recipient_verified: a.sms_recipient_verified === true && appointmentPhone.automaticEligible,
       source: a.source,
       memo: a.memo?.trim() || null,
       naver_key: a.naver_key ?? null,

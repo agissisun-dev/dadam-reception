@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizePhone } from "./phone";
 import { recipientLabelFor, type SmsType } from "./smsRules";
+import type { AppointmentAutomationStatus } from "./appointmentAutomation";
 
 /**
  * 서버에서만 쓰는 문자 발송 도구. 업체(솔라피) 키는 여기서만 읽고 브라우저에는 절대 내려가지 않는다.
@@ -133,4 +134,34 @@ export async function resolveRecipient(
 async function patientById(sb: SupabaseClient, id: number): Promise<PatientLite | null> {
   const { data } = await sb.from("patients").select("id, name, phone, family_phone, family_note, excluded_at").eq("id", id).maybeSingle<PatientLite>();
   return data ?? null;
+}
+
+
+/** A current client must explicitly mark an appointment-backed send as a deliberate manual action. */
+export function parseManualConfirmed(value: unknown): { ok: true; manualConfirmed: boolean } | { ok: false } {
+  if (value === undefined) return { ok: true, manualConfirmed: false };
+  return typeof value === "boolean" ? { ok: true, manualConfirmed: value } : { ok: false };
+}
+
+/** Blocks stale automatic-browser requests without changing genuine current manual sends. */
+export function appointmentAutomationSendDecision(
+  status: Pick<AppointmentAutomationStatus, "confirmation">,
+  manualConfirmed: boolean,
+): { allowed: true } | { allowed: false; error: string } {
+  const state = status.confirmation?.state;
+  if (state === "pending" || state === "claimed" || state === "sending" || state === "unknown") {
+    return { allowed: false, error: "예약 자동 문자 처리 상태입니다. 중복 발송하지 마세요." };
+  }
+  if (state === "accepted" && !manualConfirmed) {
+    return { allowed: false, error: "예약 자동 문자 발송 요청이 이미 접수되었습니다. 이전 화면 요청은 중복 발송하지 않습니다." };
+  }
+  return { allowed: true };
+}
+
+
+/** Appointment-backed requests from old cached clients have no deliberate-manual marker and must never send. */
+export function appointmentManualOriginDecision(appointmentId: number, manualConfirmed: boolean): { allowed: true } | { allowed: false; error: string } {
+  return appointmentId > 0 && !manualConfirmed
+    ? { allowed: false, error: "이전 화면의 예약 문자 요청은 안전을 위해 보내지 않았습니다. 화면을 새로고침한 뒤 직접 보내 주세요." }
+    : { allowed: true };
 }

@@ -320,6 +320,8 @@ export type Appointment = {
   patient_id: number | null;
   patient_name: string;
   phone: string | null;
+  /** Set only when this booking explicitly selected a linked patient or entered its own valid phone. */
+  sms_recipient_verified?: boolean;
   source: "desk" | "naver" | "happycall" | "ledger";
   status: "booked" | "arrived" | "noshow" | "cancelled";
   memo: string | null;

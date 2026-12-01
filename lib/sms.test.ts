@@ -30,3 +30,13 @@ describe("manual send outcome safety (all transports mocked)", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+
+
+it("marks every current generic send as deliberate manual origin", async () => {
+  const fake = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, accepted: true, type: "SMS" }), { status: 200 }));
+  vi.stubGlobal("fetch", fake);
+  try {
+    await sendSms("01011112222", "a", { appointmentId: 1, staff: "test" });
+    expect(JSON.parse(String(fake.mock.calls[0][1]?.body))).toMatchObject({ manualConfirmed: true });
+  } finally { vi.unstubAllGlobals(); }
+});

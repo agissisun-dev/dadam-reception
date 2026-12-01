@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { smsConfig, solapiSend, writeSmsLog, resolveRecipient } from "./smsServer";
+import { appointmentAutomationSendDecision, appointmentManualOriginDecision, parseManualConfirmed, smsConfig, solapiSend, writeSmsLog, resolveRecipient } from "./smsServer";
 
 const shared = { SOLAPI_API_KEY: "fake-key", SOLAPI_API_SECRET: "fake-secret", SMS_SENDER_NUMBER: "01000000000" };
 describe("clinic sender isolation", () => {
@@ -77,5 +77,39 @@ describe("strict provider acceptance evidence (all fetches mocked)", () => {
   it("preserves a well-formed provider refusal", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ statusCode: "3010", errorMessage: "fake refusal" }), { status: 200 })));
     try { const result = await solapiSend(cfg, msg); expect(result.ok).toBe(false); expect("unknown" in result).toBe(false); } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+
+describe("appointment automatic intent duplicate guard", () => {
+  const status = (state: "pending" | "claimed" | "sending" | "accepted" | "unknown" | null) => ({ confirmation: state ? { state, job_id: 1, message_id: null, error_code: null, warning: null } : null });
+  it("blocks a stale automatic request after accepted", () => {
+    expect(appointmentAutomationSendDecision(status("accepted"), false)).toMatchObject({ allowed: false });
+  });
+  it("allows a current explicitly manual request after accepted", () => {
+    expect(appointmentAutomationSendDecision(status("accepted"), true)).toEqual({ allowed: true });
+  });
+  it.each(["pending", "claimed", "sending", "unknown"] as const)("always blocks %s, including explicit manual", (state) => {
+    expect(appointmentAutomationSendDecision(status(state), false)).toMatchObject({ allowed: false });
+    expect(appointmentAutomationSendDecision(status(state), true)).toMatchObject({ allowed: false });
+  });
+  it("keeps an existing appointment with no automatic intent manually sendable", () => {
+    expect(appointmentAutomationSendDecision(status(null), false)).toEqual({ allowed: true });
+  });
+  it("treats absent marker as legacy and requires a strict boolean when supplied", () => {
+    expect(parseManualConfirmed(undefined)).toEqual({ ok: true, manualConfirmed: false });
+    expect(parseManualConfirmed(true)).toEqual({ ok: true, manualConfirmed: true });
+    expect(parseManualConfirmed("true")).toEqual({ ok: false });
+  });
+});
+
+
+describe("cached appointment SMS origin compatibility", () => {
+  it("rejects every unmarked appointment-backed legacy request, including no intent", () => {
+    expect(appointmentManualOriginDecision(44, false)).toMatchObject({ allowed: false });
+  });
+  it("keeps current marked manual sends eligible for the intent guard", () => {
+    expect(appointmentManualOriginDecision(44, true)).toEqual({ allowed: true });
+    expect(appointmentManualOriginDecision(0, false)).toEqual({ allowed: true });
   });
 });

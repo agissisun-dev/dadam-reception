@@ -20,10 +20,13 @@ import {
   updateAppointment,
 } from "@/lib/appointments";
 import { KIND_LABEL, SOURCE_LABEL, STATUS_LABEL, countByDay, dateKo, dayHours, defaultNotifyBody, renderAppointmentTemplate, parseNaverPaste, slotLoad, slotsOf } from "@/lib/appointmentRules";
-import { clinicInfo, fetchCurrentClinic, type ClinicCode } from "@/lib/clinic";
+import { fetchCurrentClinic, type ClinicCode } from "@/lib/clinic";
 import { autoNotify } from "@/lib/appointmentNotify";
+import { automationBookingMessage, getAppointmentAutomationStatus, type AppointmentAutomationStatus, type AutomationIntentState } from "@/lib/appointmentAutomation";
+import { selectedBookingPatient } from "@/lib/appointmentBooking";
+import { appointmentPhoneForStorage } from "@/lib/appointmentPhone";
 import AppointmentSmsSend from "@/components/AppointmentSmsSend";
-import { DEFAULT_REMIND_BODY, shouldAutoNotify } from "@/lib/appointmentNotifyRules";
+import { DEFAULT_REMIND_BODY } from "@/lib/appointmentNotifyRules";
 import { firstDayISO, isInMonth, lastDayISO, monthGrid, monthLabel, shiftMonth, yearMonthOf, type YearMonth } from "@/lib/calendarRules";
 import { addDays, todayISO } from "@/lib/dates";
 import { holidayLabel } from "@/lib/holidays";
@@ -42,11 +45,10 @@ type Banner = { patientId: number | null; name: string; entryId: number | null; 
 
 /** 빈 자리를 눌렀을 때 뜨는 작은 창 */
 function BookBox({
-  day, time, kind, patients, staff, preset, onDone, onCancel, full, settings, clinicName,
+  day, time, kind, patients, staff, preset, onDone, onCancel, full,
 }: {
   day: string; time: string; kind: AppointmentKind; patients: Patient[]; staff: StaffName;
-  preset: Banner; onDone: (a: Appointment, smsError: string | null) => void; onCancel: () => void; full: boolean;
-  settings: AppointmentSettings; clinicName: string;
+  preset: Banner; onDone: (a: Appointment, smsError: string | null, smsStatus: string | null, intentState: AutomationIntentState | "unavailable" | null) => void; onCancel: () => void; full: boolean;
 }) {
   const [name, setName] = useState(preset?.name ?? "");
   const [patientId, setPatientId] = useState<number | null>(preset?.patientId ?? null);
@@ -56,34 +58,44 @@ function BookBox({
   const [error, setError] = useState<string | null>(null);
   const trimmed = name.trim();
   const same = trimmed ? patients.filter((p) => p.name === trimmed) : [];
-  const linked = patientId ? patients.find((p) => p.id === patientId) ?? null : same.length === 1 ? same[0] : null;
+  const linked = selectedBookingPatient(patients, patientId);
 
   async function save() {
     setError(null);
     setBusy(true);
     try {
+      const appointmentPhone = linked ? linked.phone : phone || null;
+      const recipientVerified = !!(linked || phone.trim()) && appointmentPhoneForStorage(appointmentPhone).automaticEligible;
       const a = await createAppointment({
         day, time, kind,
         patient_id: linked?.id ?? null,
         patient_name: trimmed,
-        phone: linked ? linked.phone : phone || null,
+        phone: appointmentPhone,
+        sms_recipient_verified: recipientVerified,
         source: preset?.happyCallId ? "happycall" : preset?.entryId ? "ledger" : "desk",
         memo,
         happy_call_id: preset?.happyCallId ?? null,
         ledger_entry_id: preset?.entryId ?? null,
         staff_name: staff,
       });
-      // 자동 안내가 켜져 있으면 잡히는 순간 확인 문자. 실패해도 예약은 그대로, 화면이 알려 준다 (V8)
+      // The INSERT creates any eligible durable intent. This follow-up is read-only and never sends directly.
       let saved = a;
       let smsError: string | null = null;
-      if (shouldAutoNotify(a, settings)) {
-        try {
-          saved = await autoNotify(a, settings, clinicName, staff);
-        } catch (e) {
-          smsError = (e as Error).message;
-        }
+      let smsStatus: string | null = null;
+      let intentState: AutomationIntentState | "unavailable" | null = null;
+      try {
+        const checked = await autoNotify(a);
+        saved = checked.appointment;
+        const outcome = automationBookingMessage(checked.status);
+        const phoneSafety = appointmentPhoneForStorage(a.phone);
+        smsStatus = phoneSafety.automaticEligible ? outcome.detail : `예약이 저장되었습니다. ${phoneSafety.exclusionReason} 자동 SMS 대상에서 제외되었습니다.`;
+        smsError = outcome.error;
+        intentState = checked.status.confirmation?.state ?? "not_requested";
+      } catch (e) {
+        smsError = (e as Error).message;
+        intentState = "unavailable";
       }
-      onDone(saved, smsError);
+      onDone(saved, smsError, smsStatus, intentState);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -127,9 +139,9 @@ function BookBox({
         <button type="button" onClick={save} disabled={busy || !trimmed} className={PRIMARY}>{busy ? "저장 중…" : "예약 잡기"}</button>
         <button type="button" onClick={onCancel} className={BTN}>닫기</button>
       </div>
-      {same.length > 1 && !patientId && (
+      {same.length > 0 && !patientId && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-stone-500">같은 이름이 {same.length}명입니다. 누구인가요?</span>
+          <span className="text-stone-500">같은 이름의 등록환자가 {same.length}명입니다. 연결하려면 직접 고르세요. 고르지 않으면 새 예약 연락처를 입력합니다.</span>
           {same.map((p) => (
             <button key={p.id} type="button" onClick={() => setPatientId(p.id)} className="rounded border border-stone-300 px-2 py-0.5">{p.name} · {maskPhone(p.phone)}</button>
           ))}
@@ -157,6 +169,10 @@ function Board() {
   const [booking, setBooking] = useState<{ time: string; kind: AppointmentKind; full: boolean } | null>(null);
   const [justBooked, setJustBooked] = useState<Appointment | null>(null);
   const [smsError, setSmsError] = useState<string | null>(null);
+  const [smsStatus, setSmsStatus] = useState<string | null>(null);
+  const [smsIntentState, setSmsIntentState] = useState<AutomationIntentState | "unavailable" | null>(null);
+  const [automationHealth, setAutomationHealth] = useState<AppointmentAutomationStatus | null>(null);
+  const [automationHealthError, setAutomationHealthError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Appointment | null>(null);
   const [showOverride, setShowOverride] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -197,8 +213,10 @@ function Board() {
         setSettings(s);
         setPatients(p);
         setClinic(c);
+        return getAppointmentAutomationStatus(undefined, c);
       })
-      .catch((e: Error) => setError(e.message));
+      .then((status) => setAutomationHealth(status))
+      .catch((e: Error) => setAutomationHealthError(e.message));
   }, []);
 
   const changed = () => {
@@ -221,7 +239,6 @@ function Board() {
   const slots = slotsOf(hours, s.slot_minutes);
   const dayAppts = appts.filter((a) => a.day === day);
   const counts = countByDay(appts);
-  const info = clinicInfo(clinic);
   const live = dayAppts.filter((a) => a.status !== "cancelled");
   const consultN = live.filter((a) => a.kind === "consult").length;
 
@@ -266,7 +283,7 @@ function Board() {
       {error && <p className="rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">{error}</p>}
 
       {showSettings && settings && (
-        <SettingsBox settings={settings} onSaved={(ns) => { setSettings(ns); setShowSettings(false); }} onClose={() => setShowSettings(false)} />
+        <SettingsBox settings={settings} automationHealth={automationHealth} automationHealthError={automationHealthError} onSaved={(ns) => { setSettings(ns); setShowSettings(false); }} onClose={() => setShowSettings(false)} />
       )}
 
       {showNaver && (
@@ -362,11 +379,12 @@ function Board() {
                     <div className="px-3 pb-2">
                       <BookBox
                         day={day} time={t} kind={booking.kind} full={booking.full} patients={patients} staff={staff} preset={banner}
-                        settings={s} clinicName={info.name}
-                        onDone={(a, err) => {
+                        onDone={(a, err, status, intentState) => {
                           setBooking(null);
                           setJustBooked(a);
                           setSmsError(err);
+                          setSmsStatus(status);
+                          setSmsIntentState(intentState);
                           saveLastStaff(staff);
                           load();
                           if (banner) router.replace("/appointments");
@@ -432,15 +450,12 @@ function Board() {
         <section className="flex flex-wrap items-center gap-3 rounded-lg border border-[#16863b] bg-white p-3 text-sm">
           <b className="text-[#0f3d23]">잡혔습니다 · {justBooked.patient_name} · {dateKo(justBooked.day)} {justBooked.time} {KIND_LABEL[justBooked.kind]}</b>
           <span className="min-w-[280px] flex-1 rounded bg-stone-50 px-3 py-1.5">{notifyText(justBooked)}</span>
-          {justBooked.notify_note === "자동 문자" ? (
-            <span className="rounded bg-[#f0f7f3] px-2 py-1 text-xs font-bold text-[#0f3d23]">✓ 안내 문자를 자동으로 보냈습니다</span>
-          ) : (
-            <>
-              {smsError && <span className="basis-full text-xs text-red-700">예약은 잡혔습니다. 자동 문자는 못 보냈습니다: {smsError} → 아래 문자 보내기로 다시 시도할 수 있습니다.</span>}
-              <AppointmentSmsSend key={justBooked.id} appointment={justBooked} text={notifyText(justBooked)} staff={staff} onSent={() => { load(); }} />
-              <button type="button" className={BTN} onClick={() => { navigator.clipboard?.writeText(notifyText(justBooked)).catch(() => undefined); }}>복사</button>
-            </>
+          <span className={smsError ? "basis-full text-xs text-red-700" : "rounded bg-[#f0f7f3] px-2 py-1 text-xs font-bold text-[#0f3d23]"}>{smsStatus ?? "예약이 저장되었습니다. 자동 SMS 상태를 확인하는 중입니다."}</span>
+          {smsError && <span className="basis-full text-xs text-red-700">자동 SMS 상태: {smsError}</span>}
+          {smsIntentState !== "queued" && smsIntentState !== "pending" && smsIntentState !== "claimed" && smsIntentState !== "sending" && smsIntentState !== "accepted" && smsIntentState !== "unknown" && smsIntentState !== "unavailable" && (
+            <AppointmentSmsSend key={justBooked.id} appointment={justBooked} text={notifyText(justBooked)} staff={staff} onSent={() => { load(); }} />
           )}
+          <button type="button" className={BTN} onClick={() => { navigator.clipboard?.writeText(notifyText(justBooked)).catch(() => undefined); }}>복사</button>
           <button type="button" className="text-xs underline" onClick={() => setEditNotify((v) => !v)}>문구 고치기</button>
           <button type="button" className="text-xs text-stone-500 underline" onClick={() => setJustBooked(null)}>닫기</button>
           {banner?.entryId && <Link href="/ledger" className="text-xs underline">장부로 돌아가기</Link>}
@@ -564,7 +579,7 @@ function OverrideBox({ day, current, open, onDone, onClose }: { day: string; cur
   );
 }
 
-function SettingsBox({ settings, onSaved, onClose }: { settings: AppointmentSettings; onSaved: (s: AppointmentSettings) => void; onClose: () => void }) {
+function SettingsBox({ settings, automationHealth, automationHealthError, onSaved, onClose }: { settings: AppointmentSettings; automationHealth: AppointmentAutomationStatus | null; automationHealthError: string | null; onSaved: (s: AppointmentSettings) => void; onClose: () => void }) {
   const [slot, setSlot] = useState(settings.slot_minutes);
   const [consult, setConsult] = useState(settings.consult_per_slot);
   const [treat, setTreat] = useState(settings.treatment_per_slot);
@@ -588,6 +603,8 @@ function SettingsBox({ settings, onSaved, onClose }: { settings: AppointmentSett
       <button type="button" className="mt-1 text-xs underline" onClick={() => setBody(defaultNotifyBody(settings.clinic))}>기본 문구로 되돌리기</button>
       <div className="mt-3 space-y-2 rounded border border-stone-200 bg-stone-50 p-2">
         <p className="text-[11px] font-bold text-stone-600">자동 안내 문자</p>
+        <p className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">자동 문자는 새로 저장하는 예약만 대상이며, 병원 PC 중계기가 계속 켜져 있고 발신번호 확인이 유지되어야 처리됩니다. 과거 예약은 소급 발송하지 않습니다.</p>
+        {automationHealth ? <p className="text-[11px] text-stone-600">중계기 상태: {automationHealth.device_online ? "온라인" : "오프라인"} · 발신번호 {automationHealth.sender_verified ? "확인됨" : "미확인"} · 자동화 {automationHealth.auto_enabled ? "켜짐" : "꺼짐"}{automationHealth.notice ? ` · ${automationHealth.notice}` : ""}</p> : <p className="text-[11px] text-red-700">중계기 상태를 확인하지 못했습니다. 자동 발송은 안전하게 진행되지 않습니다.{automationHealthError ? ` (${automationHealthError})` : ""}</p>
         <label className="flex items-center gap-2"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 예약이 잡히면 바로 확인 문자 보내기 <span className="text-[11px] text-stone-500">(접수실에서 잡은 것만, 네이버 예약은 네이버가 보냄)</span></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> 전날 오후 5시에 리마인더 보내기 <span className="text-[11px] text-stone-500">(내일 예약 전원)</span></label>
         <label className="block"><span className="text-[11px] text-stone-500">리마인더 문구 — 자리표 {"{이름} {병원} {날짜} {시간} {월} {일} {요일} {전화번호}"}</span>
@@ -615,7 +632,7 @@ function NaverBox({ text, setText, patients, staff, onDone, onClose }: { text: s
     for (const r of rows.filter((x) => x.ok)) {
       const found = r.phone ? patients.find((p) => p.phone === r.phone) : null;
       try {
-        await createAppointment({ day: r.day, time: r.time, kind: "treatment", patient_id: found?.id ?? null, patient_name: found?.name ?? r.name, phone: r.phone, source: "naver", naver_key: r.key, staff_name: staff });
+        await createAppointment({ day: r.day, time: r.time, kind: "treatment", patient_id: found?.id ?? null, patient_name: found?.name ?? r.name, phone: r.phone, sms_recipient_verified: false, source: "naver", naver_key: r.key, staff_name: staff });
         ok += 1;
       } catch (e) {
         fails.push(`${r.name}: ${(e as Error).message}`);

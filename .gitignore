@@ -43,3 +43,10 @@ next-env.d.ts
 
 .vercel
 .env*
+
+# Native relay build outputs and private runtime files
+/relay/windows/bin/
+/relay/windows/selftest-work*/
+/relay/windows/setup-selftest-work*/
+/relay/windows/SetupPayload.generated.cs
+/relay/**/*.dat

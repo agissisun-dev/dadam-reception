@@ -31,7 +31,7 @@ export async function sendSms(
   try { res = await fetch("/api/sms", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ ...who, to: normalizePhone(to), text, patientId: who.patientId ?? 0, appointmentId: who.appointmentId ?? 0 }),
+    body: JSON.stringify({ ...who, manualConfirmed: true, to: normalizePhone(to), text, patientId: who.patientId ?? 0, appointmentId: who.appointmentId ?? 0 }),
   }); } catch { throw new SmsOutcomeUnknown(UNKNOWN_SEND_WARNING); }
   const body = await res.json().catch(() => null) as { ok?: boolean; accepted?: boolean; unknown?: boolean; error?: string; type?: SmsType; warning?: string } | null;
   if (body?.accepted === true && body.ok === true) return { accepted: true, type: body.type ?? "SMS", warning: body.warning };

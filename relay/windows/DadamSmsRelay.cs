@@ -120,33 +120,47 @@ public sealed class Wire : IDisposable {
 }
 public sealed class Worker : IDisposable {
  public Settings Config; public readonly Store Store; public volatile bool Enabled; public bool Manual; public volatile bool StopRequested; public volatile bool Retired; public string ProviderAccount=""; bool startupCheck; DateTime providerChecked=DateTime.MinValue; public string ObservedIp=""; public string LastCode="PAUSED";
+ // Read the exact JSON number, not a coerced bool/string or underflow-rounded zero.
+ // Xml reader is part of the built-in .NET Framework. Only a unique top-level numeric member qualifies.
+ bool RechargeKnown,RechargeEnabled;
+ string BillingReview {get{return !RechargeKnown?"AUTO_RECHARGE_UNKNOWN_REVIEW":RechargeEnabled?"AUTO_RECHARGE_ON_REVIEW":"";}}
+ void ReadRecharge(string body){RechargeKnown=false;RechargeEnabled=false;try{
+  using(var r=System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(Encoding.UTF8.GetBytes(body),System.Xml.XmlDictionaryReaderQuotas.Max)){
+   r.MoveToContent();r.ReadStartElement();string value=null;bool found=false;
+   while(r.MoveToContent()==System.Xml.XmlNodeType.Element){if(r.LocalName!="autoRecharge"){r.Skip();continue;}if(found||r.GetAttribute("type")!="number")return;found=true;value=r.ReadElementContentAsString();}
+   if(value==null)return;
+   if(System.Text.RegularExpressions.Regex.IsMatch(value,@"\A-?0(?:\.0+)?(?:[eE][+-]?[0-9]+)?\z")){RechargeKnown=true;return;}
+   // A valid nonzero number below one is not a documented state: review rather than guessing.
+   decimal n;if(Decimal.TryParse(value,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&n>=1){RechargeKnown=true;RechargeEnabled=true;}
+  }
+ }catch(System.Xml.XmlException){/* Unsupported billing metadata never disables manual readiness. */}}
  public bool BalanceVerified; public decimal Balance; public decimal Point;
  public readonly HashSet<string> Verified=new HashSet<string>(); public readonly SemaphoreSlim Gate=new SemaphoreSlim(1,1);
  readonly Wire wire; readonly bool test; DateTime ipChecked=DateTime.MinValue;
  public Worker(Settings config,Store store,Wire transport,bool testing){Config=config;Store=store;wire=transport;test=testing;Enabled=false;startupCheck=config.automatic_opt_in;}
  public bool Ready { get{return Config.public_ip!=""&&ObservedIp==Config.public_ip&&DateTime.UtcNow-ipChecked<TimeSpan.FromSeconds(40)&&Verified.Count>0&&BalanceVerified&&Config.api_key!=""&&Config.api_secret!="";} }
- public bool AutoVerified { get{return Ready&&DateTime.UtcNow-providerChecked<TimeSpan.FromMinutes(5)&&Security.AccountId(ProviderAccount)&&ProviderAccount==Config.expected_provider_account_id&&Config.clinics.Values.Any(c=>Verified.Contains(c.clinic));} }
+ public bool AutoVerified { get{return BillingReview==""&&Ready&&DateTime.UtcNow-providerChecked<TimeSpan.FromMinutes(5)&&Security.AccountId(ProviderAccount)&&ProviderAccount==Config.expected_provider_account_id&&Config.clinics.Values.Any(c=>Verified.Contains(c.clinic));} }
  public bool AutoLive(ClinicConfig c){return Enabled&&!StopRequested&&Config.automatic_opt_in&&AutoVerified&&Verified.Contains(c.clinic);}
  // Must run under Gate. Clearing opt-in never changes keys, device identity or journals.
  public void Pause(){Enabled=false;Manual=false;startupCheck=false;if(Config.automatic_opt_in){Config.automatic_opt_in=false;try{Store.Save("config.dat",Config);}catch{Config.automatic_opt_in=true;LastCode="OPT_OUT_SAVE_FAILED";throw;}}LastCode="PAUSED";}
  public void ExpectedAccount(string value){Pause();if(!Security.AccountId(value))throw new InvalidDataException();Config.expected_provider_account_id=value;Store.Save("config.dat",Config);}
- public async Task EnableAutomatic(){Pause();if(!Security.AccountId(Config.expected_provider_account_id)||!Security.PublicIp(Config.public_ip))throw new InvalidDataException("AUTO_BINDING_REQUIRED");await Verify().ConfigureAwait(false);if(!AutoVerified)throw new InvalidDataException("AUTO_VERIFICATION_FAILED");Config.automatic_opt_in=true;try{Store.Save("config.dat",Config);}catch{Config.automatic_opt_in=false;throw;}Enabled=true;LastCode="AUTO_VERIFIED";}
+ public async Task EnableAutomatic(){bool keepManual=Manual&&Enabled&&!StopRequested;Pause();if(!Security.AccountId(Config.expected_provider_account_id)||!Security.PublicIp(Config.public_ip))throw new InvalidDataException("AUTO_BINDING_REQUIRED");await Verify().ConfigureAwait(false);if(!AutoVerified){if(BalanceVerified&&BillingReview!=""){LastCode=BillingReview;Enabled=Manual=keepManual&&Ready&&!StopRequested;}throw new InvalidDataException("AUTO_VERIFICATION_FAILED");}Config.automatic_opt_in=true;try{Store.Save("config.dat",Config);}catch{Config.automatic_opt_in=false;throw;}Enabled=true;LastCode="AUTO_VERIFIED";}
  public async Task CheckPublicIp() {
   Enabled=false;string ip=Json.Str(Json.Map(await wire.VerifyGet("ip").ConfigureAwait(false)),"ip");IPAddress parsed;
   if(!Security.PublicIp(ip)||!IPAddress.TryParse(ip,out parsed)||parsed.AddressFamily!=AddressFamily.InterNetwork){LastCode="PUBLIC_IPV4_INVALID";throw new InvalidDataException("PUBLIC_IPV4_INVALID");}
   ObservedIp=ip;ipChecked=DateTime.UtcNow;
   if(Config.public_ip==""){Config.public_ip=ip;Store.Save("config.dat",Config);}
-  if(Config.public_ip!=ip){Verified.Clear();BalanceVerified=false;LastCode="PUBLIC_IP_CHANGED_REENROLL_REQUIRED";return;}
+  if(Config.public_ip!=ip){Verified.Clear();BalanceVerified=false;RechargeKnown=RechargeEnabled=false;LastCode="PUBLIC_IP_CHANGED_REENROLL_REQUIRED";return;}
   LastCode="NATIVE_IPV4_VERIFIED_PAUSED";
  }
  public async Task Verify() {
-  Enabled=false;BalanceVerified=false;Verified.Clear();ProviderAccount="";providerChecked=DateTime.MinValue;await CheckPublicIp().ConfigureAwait(false);
+  Enabled=false;BalanceVerified=false;RechargeKnown=RechargeEnabled=false;Verified.Clear();ProviderAccount="";providerChecked=DateTime.MinValue;await CheckPublicIp().ConfigureAwait(false);
   if(Config.public_ip!=ObservedIp)return;
   if(Config.api_key==""||Config.api_secret==""){LastCode="IP_VERIFIED_PROVIDER_KEYS_REQUIRED";return;}
   var m=Json.Map(await wire.VerifyGet("senders").ConfigureAwait(false)); object raw;string acct=Json.Str(m,"accountId");ProviderAccount=Security.AccountId(acct)?acct:"";
   if(m.TryGetValue("senderIds",out raw)){var list=raw as System.Collections.IEnumerable;if(list!=null)foreach(object x in list){var row=x as Dictionary<string,object>; if(row!=null&&Json.Str(row,"status")=="ACTIVE"&&Security.Phone(Json.Str(row,"phoneNumber")))Verified.Add(Json.Str(row,"phoneNumber"));}}
-  var cash=Json.Map(await wire.VerifyGet("balance").ConfigureAwait(false));object b,p;if(!cash.TryGetValue("balance",out b)||!cash.TryGetValue("point",out p)||!Decimal.TryParse(Convert.ToString(b,CultureInfo.InvariantCulture),NumberStyles.Number,CultureInfo.InvariantCulture,out Balance)||!Decimal.TryParse(Convert.ToString(p,CultureInfo.InvariantCulture),NumberStyles.Number,CultureInfo.InvariantCulture,out Point)||Balance<0||Point<0)throw new InvalidDataException("BALANCE_SCHEMA");BalanceVerified=true;providerChecked=DateTime.UtcNow;
-  LastCode=Verified.Count>0?"VERIFIED_PAUSED":"NO_PROVIDER_VERIFIED_SENDERS";
+  string cashBody=await wire.VerifyGet("balance").ConfigureAwait(false);var cash=Json.Map(cashBody);object b,p;if(!cash.TryGetValue("balance",out b)||!cash.TryGetValue("point",out p)||!Decimal.TryParse(Convert.ToString(b,CultureInfo.InvariantCulture),NumberStyles.Number,CultureInfo.InvariantCulture,out Balance)||!Decimal.TryParse(Convert.ToString(p,CultureInfo.InvariantCulture),NumberStyles.Number,CultureInfo.InvariantCulture,out Point)||Balance<0||Point<0)throw new InvalidDataException("BALANCE_SCHEMA");ReadRecharge(cashBody);BalanceVerified=true;providerChecked=DateTime.UtcNow;
+  LastCode=Verified.Count==0?"NO_PROVIDER_VERIFIED_SENDERS":BillingReview!=""?BillingReview:"VERIFIED_PAUSED";
  }
  public void SyntheticReady(string ip,IEnumerable<string> numbers){if(!test)throw new InvalidOperationException();Config.public_ip=ip;ObservedIp=ip;ipChecked=DateTime.UtcNow;BalanceVerified=true;foreach(string n in numbers)Verified.Add(n);Enabled=true;Manual=true;}
  public object SenderStatus(ClinicConfig c){return new {automation_version=2,automatic_enabled=AutoLive(c),manual_ready=Enabled&&!StopRequested&&Ready&&Manual,mobile=new {from=c.mobile,verified=Verified.Contains(c.mobile)&&Security.Phone(c.mobile)},clinic=new {from=c.clinic,verified=Verified.Contains(c.clinic)&&Security.Phone(c.clinic)}};}
@@ -155,7 +169,7 @@ public sealed class Worker : IDisposable {
  static bool SameEnvelope(Job a,Job b){return b!=null&&a.id==b.id&&a.lease_id==b.lease_id&&a.clinic==b.clinic&&a.automatic==b.automatic&&a.automation_kind==b.automation_kind&&a.sender_kind==b.sender_kind&&a.from_phone==b.from_phone&&a.to_phone==b.to_phone&&a.text==b.text&&a.sms_type==b.sms_type&&a.not_after==b.not_after;}
  public async Task Tick(){await Gate.WaitAsync().ConfigureAwait(false);try {
   if(Retired)return;
-  if(!StopRequested&&Config.automatic_opt_in&&(startupCheck||(Enabled&&DateTime.UtcNow-providerChecked>TimeSpan.FromMinutes(4)))){startupCheck=false;if(Security.AccountId(Config.expected_provider_account_id)&&Security.PublicIp(Config.public_ip)){await Verify().ConfigureAwait(false);Enabled=AutoVerified&&!StopRequested;}if(!Enabled){Pause();LastCode="AUTO_REVERIFY_FAILED_PAUSED";}else LastCode="AUTO_VERIFIED";}
+  if(!StopRequested&&Config.automatic_opt_in&&(startupCheck||(Enabled&&DateTime.UtcNow-providerChecked>TimeSpan.FromMinutes(4)))){bool keepManual=Manual&&Enabled&&!StopRequested;startupCheck=false;if(Security.AccountId(Config.expected_provider_account_id)&&Security.PublicIp(Config.public_ip)){await Verify().ConfigureAwait(false);Enabled=AutoVerified&&!StopRequested;}if(!Enabled){Pause();if(BalanceVerified&&BillingReview!=""){LastCode=BillingReview;Enabled=Manual=keepManual&&Ready&&!StopRequested;}else LastCode="AUTO_REVERIFY_FAILED_PAUSED";}else LastCode="AUTO_VERIFIED";}
   await Replay().ConfigureAwait(false);
   if(Enabled&&DateTime.UtcNow-ipChecked>TimeSpan.FromSeconds(20)){string ip=Json.Str(Json.Map(await wire.VerifyGet("ip").ConfigureAwait(false)),"ip");ObservedIp=ip;ipChecked=DateTime.UtcNow;if(ip!=Config.public_ip||!Security.PublicIp(ip)){Pause();LastCode="PUBLIC_IP_CHANGED_REENROLL_REQUIRED";}}
   foreach(var entry in Config.clinics){var c=entry.Value;bool live=Enabled&&!StopRequested&&Ready;var hb=await wire.Rpc<Dictionary<string,object>>("sms_relay_heartbeat",new {p_token=c.token,p_device_id=Config.device_id,p_public_ip=ObservedIp,p_enabled=live&&Manual,p_sender_status=SenderStatus(c)}).ConfigureAwait(false);
@@ -168,7 +182,7 @@ public sealed class Worker : IDisposable {
    var result=(StopRequested||!Enabled||!Ready||!Valid(begun,entry.Key))?new Result{outcome="failed",message_id="",code="STOPPED_BEFORE_PROVIDER"}:await wire.Send(begun).ConfigureAwait(false);r.outcome=result.outcome;r.message_id=result.message_id;r.error_code=result.code;Store.Journal(r);LastCode=result.code;await Replay().ConfigureAwait(false);
   }
  }catch{try{Pause();LastCode="PAUSED_TRANSPORT_OR_JOURNAL_ERROR";}catch{LastCode="OPT_OUT_SAVE_FAILED";}}finally{Gate.Release();}}
- public object Status(){return new {paused=!Enabled||StopRequested,automation_version=2,automatic_opt_in=Config.automatic_opt_in,manual_ready=Enabled&&!StopRequested&&Manual&&Ready,provider_account_id=ProviderAccount,expected_provider_account_id=Config.expected_provider_account_id,ready=Ready,public_ip=ObservedIp,enrolled_public_ip=Config.public_ip,device_id=Config.device_id,last_code=LastCode,provider_balance_verified=BalanceVerified,balance=Balance,point=Point,credentials_configured=Config.api_key!=""&&Config.api_secret!="",token_hashes=Config.clinics.ToDictionary(x=>x.Key,x=>Security.Hash(x.Value.token)),senders=Config.clinics.ToDictionary(x=>x.Key,x=>SenderStatus(x.Value)),pending_receipts=Store.Receipts().Count};}
+ public object Status(){return new {paused=!Enabled||StopRequested,automation_version=2,automatic_opt_in=Config.automatic_opt_in,manual_ready=Enabled&&!StopRequested&&Manual&&Ready,provider_account_id=ProviderAccount,expected_provider_account_id=Config.expected_provider_account_id,ready=Ready,public_ip=ObservedIp,enrolled_public_ip=Config.public_ip,device_id=Config.device_id,last_code=LastCode,provider_balance_verified=BalanceVerified,auto_recharge_known=RechargeKnown,auto_recharge_enabled=RechargeEnabled,balance=Balance,point=Point,credentials_configured=Config.api_key!=""&&Config.api_secret!="",token_hashes=Config.clinics.ToDictionary(x=>x.Key,x=>Security.Hash(x.Value.token)),senders=Config.clinics.ToDictionary(x=>x.Key,x=>SenderStatus(x.Value)),pending_receipts=Store.Receipts().Count};}
  public void Dispose(){wire.Dispose();Gate.Dispose();}
 }
 public sealed class LocalWeb : IDisposable {

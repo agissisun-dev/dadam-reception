@@ -452,7 +452,7 @@ function Board() {
           <span className="min-w-[280px] flex-1 rounded bg-stone-50 px-3 py-1.5">{notifyText(justBooked)}</span>
           <span className={smsError ? "basis-full text-xs text-red-700" : "rounded bg-[#f0f7f3] px-2 py-1 text-xs font-bold text-[#0f3d23]"}>{smsStatus ?? "예약이 저장되었습니다. 자동 SMS 상태를 확인하는 중입니다."}</span>
           {smsError && <span className="basis-full text-xs text-red-700">자동 SMS 상태: {smsError}</span>}
-          {smsIntentState !== "queued" && smsIntentState !== "pending" && smsIntentState !== "claimed" && smsIntentState !== "sending" && smsIntentState !== "accepted" && smsIntentState !== "unknown" && smsIntentState !== "unavailable" && (
+          {smsIntentState !== "pending" && smsIntentState !== "claimed" && smsIntentState !== "sending" && smsIntentState !== "accepted" && smsIntentState !== "unknown" && smsIntentState !== "unavailable" && (
             <AppointmentSmsSend key={justBooked.id} appointment={justBooked} text={notifyText(justBooked)} staff={staff} onSent={() => { load(); }} />
           )}
           <button type="button" className={BTN} onClick={() => { navigator.clipboard?.writeText(notifyText(justBooked)).catch(() => undefined); }}>복사</button>

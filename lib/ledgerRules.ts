@@ -73,9 +73,19 @@ export function parseNote(raw: string, codes: LedgerCode[], cabinetItems: Cabine
   // 재고 품목 이름으로도 찾는다(사용자 2026-11-19 "장부에 적으면 자동으로 재고에 반영"): 약어 표에 없거나 약어가 재고에 연결 안 돼 있어도
   // 품목 이름(삼소음·해수환·대보공진단…)이 같으면 그 품목에서 뺀다. 보험약은 엑스제(N일 × 하루 포 수), 나머지는 개수.
   const byItem = new Map<string, CabinetItem>();
-  for (const it of cabinetItems) if (it.active) byItem.set(norm(it.name), it);
+  const ambiguous = new Set<string>();
+  for (const it of cabinetItems) if (it.active) {
+    const key = norm(it.name);
+    if (byItem.has(key)) ambiguous.add(key);
+    else byItem.set(key, it);
+  }
+  // Never guess a stock bucket when visible names are ambiguous.
+  for (const key of ambiguous) byItem.delete(key);
   const fromItem = (key: string): LedgerCode | undefined => {
-    const it = byItem.get(key);
+    // Verified clinic dictionary alias, also available when the other clinic has no code.
+    // Exact canonical names win; an ambiguous direct name must never fall through.
+    const alias = key === "파스" && !ambiguous.has(key) ? "한방파스" : null;
+    const it = byItem.get(key) ?? (alias ? byItem.get(alias) : undefined);
     if (!it) return undefined;
     return {
       id: -it.id, code: it.name, name: it.name, group: it.kind === "insured" ? "extract" : "cabinet",
@@ -85,8 +95,8 @@ export function parseNote(raw: string, codes: LedgerCode[], cabinetItems: Cabine
   const lookup = (key: string): LedgerCode | undefined => {
     const c = byCode.get(key);
     if (!c) return fromItem(key);
-    // 약어는 있는데 재고에 안 이어져 있으면 이름이 같은 품목에 잇는다
-    if ((c.group === "cabinet" || c.group === "extract") && !c.cabinet_item_id) {
+    // 공동용품의 정확한 이름 연결은 other/treatment 구분이어도 허용한다. 탕약은 제외.
+    if (c.group !== "decoction" && !c.cabinet_item_id) {
       const it = byItem.get(norm(c.name)) ?? byItem.get(norm(c.code));
       if (it) return { ...c, cabinet_item_id: it.id, group: it.kind === "insured" ? "extract" : "cabinet" };
     }
@@ -153,7 +163,7 @@ export function parseNote(raw: string, codes: LedgerCode[], cabinetItems: Cabine
     }
     m = rest.match(/-[\d.]+(\*\d+)?$/); // mo-0.6, mo-0.6*2 같은 용량 표기는 글자로만 남긴다
     if (m) rest = rest.slice(0, -m[0].length);
-    m = rest.match(/(\d+)(t|알|개|p)?$/);
+    m = rest.match(/(\d+)(t|알|개|장|p)?$/);
     if (m && rest.length > m[0].length) {
       qty = Number(m[1]);
       rest = rest.slice(0, -m[0].length);

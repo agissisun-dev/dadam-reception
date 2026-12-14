@@ -2,7 +2,7 @@ import { getSupabase } from "./supabaseClient";
 import { fetchCurrentClinic } from "./clinic";
 import { addDays, daysBetween } from "./dates";
 import { setPrescriptionReceiveDate } from "./patients";
-import type { NewJob } from "./brewRules";
+import { resizeFermentPair, type NewJob } from "./brewRules";
 import type { BrewJob, BrewWeekdayRule } from "./types";
 
 function fail(action: string, message: string): never {
@@ -22,6 +22,26 @@ export async function listJobs(from: string, to: string): Promise<BrewJob[]> {
     .order("id");
   if (error) fail("약대장 불러오기", error.message);
   return (data ?? []) as BrewJob[];
+}
+
+/** Include one week of fermentation context on each side, then hydrate missing
+ * partners. Five-day (+Sunday) families can continue without a visible endpoint.
+ * Range-only listJobs/countWeek keep their original contracts. */
+export async function listBoardJobs(from: string, to: string): Promise<BrewJob[]> {
+  const [dated, fermentation] = await Promise.all([
+    listJobs(from, to),
+    getSupabase().from("brew_jobs").select("*").in("kind", ["ferment_start", "ferment_end"])
+      .gte("day", addDays(from, -7)).lte("day", addDays(to, 7)).order("id"),
+  ]);
+  if (fermentation.error) fail("발효 일정 불러오기", fermentation.error.message);
+  const rows = new Map([...dated, ...((fermentation.data ?? []) as BrewJob[])].map((job) => [job.id, job]));
+  const missing = [...new Set([...rows.values()].flatMap((job) => job.pair_id && !rows.has(job.pair_id) ? [job.pair_id] : []))];
+  if (missing.length) {
+    const pairs = await getSupabase().from("brew_jobs").select("*").in("id", missing);
+    if (pairs.error) fail("발효 짝 불러오기", pairs.error.message);
+    for (const job of (pairs.data ?? []) as BrewJob[]) rows.set(job.id, job);
+  }
+  return [...rows.values()];
 }
 
 /** 날짜 미정 칸 */
@@ -63,7 +83,7 @@ export async function createJobs(jobs: NewJob[]): Promise<BrewJob[]> {
   return out;
 }
 
-export type JobPatch = Partial<Pick<BrewJob, "day" | "slot" | "title" | "patient_name" | "delivery" | "region" | "pouch" | "memo" | "max_jobs" | "receive_day" | "kind">>;
+export type JobPatch = Partial<Pick<BrewJob, "day" | "slot" | "title" | "patient_name" | "delivery" | "region" | "pouch" | "memo" | "max_jobs" | "receive_day" | "kind" | "fermentation_days">>;
 
 /** 날짜·상세 수정과 삭제는 최신 행 및 짝의 소유 병원을 확인한 뒤 진행한다. */
 async function getOwnedJobAndPair(id: number, action: string): Promise<{ job: BrewJob; pair: BrewJob | null }> {
@@ -93,7 +113,18 @@ export async function updateJob(job: BrewJob, patch: JobPatch): Promise<void> {
   job = current.job;
   const sb = getSupabase();
   const next = { ...patch, updated_at: new Date().toISOString() };
-  const dayChanged = patch.day !== undefined && patch.day !== job.day;
+  const resizing = patch.fermentation_days != null && patch.fermentation_days !== (job.fermentation_days ?? 3);
+  if (resizing) {
+    const p = current.pair;
+    const dates = resizeFermentPair(job, p, patch.fermentation_days!, patch.day);
+    next.day = dates.jobDay;
+    if (job.receive_day && patch.receive_day === undefined) next.receive_day = addDays(job.receive_day, daysBetween(job.day!, dates.jobDay));
+    const pairReceive = p!.receive_day ? addDays(p!.receive_day, daysBetween(p!.day!, dates.pairDay)) : null;
+    const { error: pairError } = await sb.from("brew_jobs").update({ day: dates.pairDay, receive_day: pairReceive, fermentation_days: patch.fermentation_days, updated_at: next.updated_at }).eq("id", p!.id).select("id").single();
+    if (pairError) fail("발효 기간 변경", pairError.message);
+    if (p!.prescription_id && pairReceive) await setPrescriptionReceiveDate(p!.prescription_id, pairReceive);
+  }
+  const dayChanged = !resizing && patch.day !== undefined && patch.day !== job.day;
   if (dayChanged && job.day && patch.day) {
     const delta = daysBetween(job.day, patch.day);
     if (patch.receive_day === undefined && job.receive_day) next.receive_day = addDays(job.receive_day, delta);

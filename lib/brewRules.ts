@@ -1,4 +1,4 @@
-import { addDays, weekdayKo } from "./dates";
+import { addDays, daysBetween, weekdayKo } from "./dates";
 import type { BrewJob, BrewKind, BrewWeekdayRule } from "./types";
 
 /** 파우치 종류 (가족이 같이 먹을 때 구분용) */
@@ -44,9 +44,9 @@ export function weekDays(monday: string): string[] {
   return [0, 1, 2, 3, 4, 5].map((i) => addDays(monday, i));
 }
 
-/** 발효는 사흘: 시작일 +2에 포장·발송. 일요일이면 월요일. */
-export function fermentEndDay(start: string): string {
-  const d = addDays(start, 2);
+/** 발효탕약 3일(+2) / 발효환 5일(+4), 마지막 날이 일요일이면 월요일. */
+export function fermentEndDay(start: string, days: 3 | 5 = 3): string {
+  const d = addDays(start, days - 1);
   return dow(d) === 0 ? addDays(d, 1) : d;
 }
 
@@ -56,11 +56,11 @@ export function defaultReceiveDay(brewDay: string, fermented: boolean): string {
 }
 
 /** 칸 글: 엑셀과 같은 모양 "이름-종류-직/택(지역)" (끝나면 뒤에 o) */
-export function jobLabel(j: Pick<BrewJob, "patient_name" | "title" | "kind" | "delivery" | "region" | "split_no" | "split_of" | "status">): string {
+export function jobLabel(j: Pick<BrewJob, "patient_name" | "title" | "kind" | "delivery" | "region" | "split_no" | "split_of" | "status" | "fermentation_days">): string {
   const parts: string[] = [];
   if (j.patient_name) parts.push(j.patient_name);
-  if (j.kind === "ferment_start") parts.push("발효시작");
-  else if (j.kind === "ferment_end") parts.push("발효끝");
+  if (j.kind === "ferment_start") parts.push(j.fermentation_days === 5 ? "발효환시작" : "발효시작");
+  else if (j.kind === "ferment_end") parts.push(j.fermentation_days === 5 ? "발효환끝" : "발효끝");
   else if (j.title) parts.push(displayTitle(j.title));
   if (j.split_no && j.split_of) parts.push(`#${j.split_no}/${j.split_of}`);
   // 직/택은 나가는 날에만 (발효시작 날은 안 붙임 — 접수실 2026-10-05)
@@ -97,6 +97,7 @@ export function planJobsFromLedger(p: {
   patient_name: string;
   title: string; // 보험(처방) · 일반 42만원 · 발효 48만원
   fermented: boolean;
+  fermentation_days?: 3 | 5;
   day: string;
   slot: "am" | "pm";
   delivery: "pickup" | "courier" | null;
@@ -111,6 +112,7 @@ export function planJobsFromLedger(p: {
     patient_id: p.patient_id,
     patient_name: p.patient_name,
     title: p.title,
+    ...(p.fermented && p.fermentation_days ? { fermentation_days: p.fermentation_days } : {}),
     delivery: p.delivery,
     region: p.region,
     pouch: p.pouch,
@@ -127,7 +129,7 @@ export function planJobsFromLedger(p: {
   const out: NewJob[] = [];
   if (p.fermented) {
     out.push({ ...base, kind: "ferment_start", day: p.day, slot: p.slot, receive_day: null, split_no: splitOf ? 1 : null, split_of: splitOf });
-    out.push({ ...base, kind: "ferment_end", day: fermentEndDay(p.day), slot: "am", receive_day: fermentEndDay(p.day), split_no: splitOf ? 1 : null, split_of: splitOf, pairWithPrev: true });
+    out.push({ ...base, kind: "ferment_end", day: fermentEndDay(p.day, p.fermentation_days), slot: "am", receive_day: fermentEndDay(p.day, p.fermentation_days), split_no: splitOf ? 1 : null, split_of: splitOf, pairWithPrev: true });
   } else {
     out.push({ ...base, kind: "decoction", day: p.day, slot: p.slot, receive_day: p.day, split_no: splitOf ? 1 : null, split_of: splitOf });
   }
@@ -146,7 +148,7 @@ export function fermentMidDays(jobs: BrewJob[]): { day: string; jobId: number; l
   for (const j of jobs) {
     if (j.kind !== "ferment_start" || !j.day) continue;
     const end = j.pair_id ? byId.get(j.pair_id) : undefined;
-    const endDay = end?.day ?? fermentEndDay(j.day);
+    const endDay = end?.day ?? fermentEndDay(j.day, j.fermentation_days ?? 3);
     for (let d = addDays(j.day, 1); d < endDay; d = addDays(d, 1)) {
       out.push({ day: d, jobId: j.id, label: j.patient_name || j.title, clinic: j.clinic ?? "S" });
     }
@@ -197,7 +199,7 @@ export function layoutWeek(days: string[], jobs: BrewJob[]): { am: WeekRow[]; pm
     handled.add(j.id);
     if (j.kind === "ferment_start") {
       const end = j.pair_id ? byId.get(j.pair_id) : undefined;
-      const endDay = end?.day ?? fermentEndDay(j.day!);
+      const endDay = end?.day ?? fermentEndDay(j.day!, j.fermentation_days ?? 3);
       const cells = [{ day: j.day!, cell: { type: "job", job: j } as WeekCell }, ...mids(j, endDay)];
       if (end?.day && col.has(end.day)) {
         cells.push({ day: end.day, cell: { type: "job", job: end } });
@@ -219,4 +221,15 @@ export function layoutWeek(days: string[], jobs: BrewJob[]): { am: WeekRow[]; pm
 
 export function dayHeader(iso: string): string {
   return `${weekdayKo(iso)} ${Number(iso.slice(5, 7))}/${Number(iso.slice(8))}`;
+}
+
+/** Explicit duration change only. Legacy dates are never normalized on load/move. */
+export function resizeFermentPair(job: BrewJob, pair: BrewJob | null, days: 3 | 5, movedDay?: string | null): { jobDay: string; pairDay: string } {
+  if (!pair || !job.day || !pair.day || ![job.kind, pair.kind].includes("ferment_start") || ![job.kind, pair.kind].includes("ferment_end")) {
+    throw new Error("발효 시작·끝 날짜가 있는 짝에서 기간을 바꿔 주세요.");
+  }
+  const delta = movedDay ? daysBetween(job.day, movedDay) : 0;
+  const start = addDays(job.kind === "ferment_start" ? job.day : pair.day, delta);
+  const end = fermentEndDay(start, days);
+  return job.kind === "ferment_start" ? { jobDay: start, pairDay: end } : { jobDay: end, pairDay: start };
 }

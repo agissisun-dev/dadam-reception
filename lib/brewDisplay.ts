@@ -18,10 +18,9 @@ export function brewCardColors(job: Pick<BrewJob, "kind" | "clinic" | "status">)
   const border = { borderWidth: 2, borderLeftWidth: 4 };
   const color = job.status === "done" ? "#78716c" : "#172022";
   // Fermentation stays red even when completed, regardless of clinic.
-  if (isFermentKind(job.kind)) return { ...border, borderColor: "#dc2626", background: "#fff1f2", color };
-  // 지정처방은 노랑(사용자 2026-11-16), 메모는 연한 회색
+  if (isFermentKind(job.kind) || job.kind === "note") return { ...border, borderColor: "#dc2626", background: "#fff1f2", color };
+  // 지정처방은 노랑(사용자 2026-11-16), 메모도 발효와 같은 빨강
   if (job.kind === "batch") return { ...border, borderColor: "#eab308", background: "#fef9c3", color };
-  if (job.kind === "note") return { ...border, borderColor: "#a8a29e", background: "#fafaf9", color };
   if (job.status === "done") return { ...border, borderColor: "#a8a29e", background: "#e7e5e4", color };
   return job.clinic === "N"
     ? { ...border, borderColor: "#2563eb", background: "#eff6ff", color }
@@ -81,7 +80,7 @@ export function layoutBrewSections(days: string[], jobs: BrewJob[]): {
     const start = family.find((job) => job.kind === "ferment_start");
     const end = family.find((job) => job.kind === "ferment_end");
     if (start?.day) {
-      const endDay = end?.day ?? fermentEndDay(start.day);
+      const endDay = end?.day ?? fermentEndDay(start.day, start.fermentation_days ?? 3);
       for (let day = addDays(start.day, 1); day < endDay; day = addDays(day, 1)) {
         append(day, { type: "mid", jobId: start.id, label: start.patient_name || start.title, clinic: start.clinic ?? "S" });
       }

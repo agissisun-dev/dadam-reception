@@ -5,7 +5,7 @@ import Link from "next/link";
 import AuthGate from "@/components/AuthGate";
 import AppHeader from "@/components/AppHeader";
 import StaffSelect from "@/components/StaffSelect";
-import { createJobs, deleteJob, listJobs, listUnscheduled, listWeekdayRules, markDone, saveWeekdayRule, updateJob } from "@/lib/brew";
+import { createJobs, deleteJob, listBoardJobs, listUnscheduled, listWeekdayRules, markDone, saveWeekdayRule, updateJob } from "@/lib/brew";
 import { KIND_LABEL, POUCHES, brewTitle, dayCounts, dayHeader, jobLabel, planJobsFromLedger, weekDays, weekMonday, type WeekRow } from "@/lib/brewRules";
 import { brewCardColors, clinicMark, layoutBrewSections } from "@/lib/brewDisplay";
 import { addDays, todayISO } from "@/lib/dates";
@@ -36,6 +36,7 @@ function Card({ j, staff, onChanged }: { j: BrewJob; staff: StaffName; onChanged
   const [region, setRegion] = useState(j.region ?? "");
   const [pouch, setPouch] = useState(j.pouch ?? "");
   const [memo, setMemo] = useState(j.memo ?? "");
+  const [fermentationDays, setFermentationDays] = useState<3 | 5>(j.fermentation_days ?? 3);
   const [receive, setReceive] = useState(j.receive_day ?? "");
   const [maxJobs, setMaxJobs] = useState(j.max_jobs === null ? "" : String(j.max_jobs));
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +86,14 @@ function Card({ j, staff, onChanged }: { j: BrewJob; staff: StaffName; onChanged
             </select>
             <span className="text-[11px] text-stone-500">{KIND_LABEL[j.kind]}{j.pair_id ? " · 짝 있음(같이 옮김)" : ""}</span>
           </div>
+          {(j.kind === "ferment_start" || j.kind === "ferment_end") && (
+            <label className="flex items-center gap-1.5 text-[11px]">
+              발효 기간 (바꾸면 끝 날짜 조정)
+              <select aria-label="발효 기간" value={fermentationDays} onChange={(e) => setFermentationDays(Number(e.target.value) as 3 | 5)} className={IN}>
+                <option value={3}>발효탕약 3일</option><option value={5}>발효환 5일</option>
+              </select>
+            </label>
+          )}
           {j.kind !== "note" && j.kind !== "batch" && (
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="이름" className={IN} />
           )}
@@ -132,7 +141,8 @@ function Card({ j, staff, onChanged }: { j: BrewJob; staff: StaffName; onChanged
                     pouch: pouch || null,
                     memo: memo.trim() || null,
                     max_jobs: j.kind === "note" ? (maxJobs === "" ? null : Number(maxJobs)) : null,
-                    receive_day: j.prescription_id ? receive || null : undefined,
+                    receive_day: j.prescription_id && receive !== (j.receive_day ?? "") ? receive || null : undefined,
+                    fermentation_days: fermentationDays !== (j.fermentation_days ?? 3) ? fermentationDays : undefined,
                   });
                   setOpen(false);
                 })
@@ -167,7 +177,7 @@ function Card({ j, staff, onChanged }: { j: BrewJob; staff: StaffName; onChanged
   );
 }
 
-type AddKind = "insurance" | "general" | "fermented" | "batch" | "note";
+type AddKind = "insurance" | "general" | "fermented" | "fermented_pill" | "batch" | "note";
 
 /** 손으로 칸 넣기: 보험 · 일반 · 발효 · 지정처방 · 메모 (이름은 사용자 2026-11-16) */
 function AddJob({ defaultDay, staff, onDone, onCancel }: { defaultDay: string; staff: StaffName; onDone: () => void; onCancel: () => void }) {
@@ -183,7 +193,7 @@ function AddJob({ defaultDay, staff, onDone, onCancel }: { defaultDay: string; s
 
   async function save() {
     setError(null);
-    if ((kind === "insurance" || kind === "general" || kind === "fermented") && !name.trim()) {
+    if ((kind === "insurance" || kind === "general" || kind === "fermented" || kind === "fermented_pill") && !name.trim()) {
       setError("이름을 적어 주세요.");
       return;
     }
@@ -192,13 +202,14 @@ function AddJob({ defaultDay, staff, onDone, onCancel }: { defaultDay: string; s
       return;
     }
     try {
-      if (kind === "insurance" || kind === "general" || kind === "fermented") {
+      if (kind === "insurance" || kind === "general" || kind === "fermented" || kind === "fermented_pill") {
         await createJobs(
           planJobsFromLedger({
             patient_id: null,
             patient_name: name.trim(),
-            title: brewTitle(kind),
-            fermented: kind === "fermented",
+            title: kind === "fermented_pill" ? "발효환" : brewTitle(kind),
+            fermented: kind === "fermented" || kind === "fermented_pill",
+            fermentation_days: kind === "fermented_pill" ? 5 : undefined,
             day,
             slot,
             delivery: delivery || null,
@@ -240,7 +251,7 @@ function AddJob({ defaultDay, staff, onDone, onCancel }: { defaultDay: string; s
     }
   }
 
-  const isDecoction = kind === "insurance" || kind === "general" || kind === "fermented";
+  const isDecoction = kind === "insurance" || kind === "general" || kind === "fermented" || kind === "fermented_pill";
   return (
     <section className="rounded-lg border border-stone-300 bg-white p-3 text-sm">
       <div className="flex flex-wrap items-end gap-2">
@@ -249,7 +260,8 @@ function AddJob({ defaultDay, staff, onDone, onCancel }: { defaultDay: string; s
           <select value={kind} onChange={(e) => setKind(e.target.value as AddKind)} className={`${IN} block`}>
             <option value="insurance">보험 (의보첩약)</option>
             <option value="general">일반</option>
-            <option value="fermented">발효 (사흘)</option>
+            <option value="fermented">발효탕약 (3일)</option>
+            <option value="fermented_pill">발효환 (5일)</option>
             <option value="batch">지정처방</option>
             <option value="note">메모 (월차 · 택배 마감)</option>
           </select>
@@ -340,7 +352,7 @@ function Board() {
   const load = useCallback(() => {
     const from = monday;
     const to = addDays(monday, 12);
-    Promise.all([listJobs(from, to), listUnscheduled(), listWeekdayRules()])
+    Promise.all([listBoardJobs(from, to), listUnscheduled(), listWeekdayRules()])
       .then(([j, u, r]) => {
         setJobs(j);
         setUnscheduled(u);
@@ -361,7 +373,7 @@ function Board() {
 
   const weeks = [weekDays(monday), weekDays(addDays(monday, 7))];
   const ruleOf = (iso: string) => rules.find((r) => r.weekday === new Date(iso + "T00:00:00").getDay());
-  const real = jobs.filter((j) => j.kind !== "note" && j.day && j.day <= addDays(monday, 5));
+  const real = jobs.filter((j) => j.kind !== "note" && j.day && j.day >= monday && j.day <= addDays(monday, 5));
   const doneCount = real.filter((j) => j.status === "done").length;
 
   return (
@@ -399,7 +411,7 @@ function Board() {
         <span><b className="mr-1 text-sm text-stone-900">D</b><span className="mr-1 inline-block h-3 w-3 rounded border-2 border-blue-600 bg-blue-50 align-middle" />노원다담 일반약</span>
         <span><span className="mr-1 inline-block h-3 w-3 rounded border-2 border-red-600 bg-rose-50 align-middle" />발효약은 모두 빨강 · 병원은 S/D로 구분</span>
         <span>일반약 ↓ · 발효약 ↑</span>
-        <span><span className="mr-1 inline-block h-3 w-3 rounded border-2 border-yellow-500 bg-yellow-100 align-middle" />지정처방 노랑 · 메모 회색 · 완료는 회색 글씨와 o · 색 점 = 파우치</span>
+        <span><span className="mr-1 inline-block h-3 w-3 rounded border-2 border-yellow-500 bg-yellow-100 align-middle" />지정처방 노랑 · 메모 빨강 · 완료는 회색 글씨와 o · 색 점 = 파우치</span>
         <span>“3/12개” = 잡힌 수(짜는 것 포함)/그 요일 한도 (넘으면 붉게, 막지는 않음)</span>
       </p>
 
@@ -438,7 +450,7 @@ function Board() {
                 <div key={key} className="grid min-w-[900px] grid-cols-6">
                   {row.map((c, i) => (
                     <div key={days[i]} className={`border-r border-stone-100 px-1.5 py-0.5 last:border-r-0 ${cellBg(days[i])}`}>
-                      {c?.type === "job" && <Card j={c.job} staff={staff} onChanged={changed} />}
+                      {c?.type === "job" && <Card key={`${c.job.id}:${c.job.updated_at}`} j={c.job} staff={staff} onChanged={changed} />}
                       {c?.type === "mid" && (
                         <div className="rounded border-2 border-dashed border-red-600 bg-rose-50 px-2 py-1.5 text-xs text-stone-900" style={{ borderLeftWidth: 4 }}>
                           <b className="mr-1.5 text-sm font-extrabold">{clinicMark(c.clinic)}</b>{c.label}-발효중
@@ -487,7 +499,7 @@ function Board() {
           <span className="ml-2 text-xs text-stone-600">분할 수령 2회분이나 아직 날을 못 잡은 건. 환자와 상의한 뒤 칸을 눌러 날짜를 넣으면 약대장로 들어갑니다.</span>
           <div className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
             {unscheduled.map((j) => (
-              <Card key={j.id} j={j} staff={staff} onChanged={changed} />
+              <Card key={`${j.id}:${j.updated_at}`} j={j} staff={staff} onChanged={changed} />
             ))}
           </div>
         </section>

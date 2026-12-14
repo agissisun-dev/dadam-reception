@@ -300,6 +300,8 @@ export type BrewJob = {
   prescription_id: number | null;
   ledger_entry_id: number | null;
   pair_id: number | null;
+  /** 발효탕약 3일 / 발효환 5일. 기존 기록은 3일로 취급 */
+  fermentation_days?: 3 | 5 | null;
   sort_order: number;
   staff_name: string;
   /** 어느 병원 약인지 (S 다담에스 · N 노원다담). 약대장은 두 병원이 같이 보고 색으로 구분한다. 넣을 때는 비워 두면 로그인한 병원. */
@@ -427,5 +429,14 @@ export type SupplyRequest = {
   received_by: string | null;
   cancelled_at: string | null;
   memo: string | null;
+  created_at: string;
+};
+
+/** 완료 해피콜에 덧붙이는 별도 기록. 원래 처리 기록은 바꾸지 않음. */
+export type HappyCallAddendum = {
+  id: number;
+  happy_call_id: number;
+  memo: string;
+  staff_name: string;
   created_at: string;
 };

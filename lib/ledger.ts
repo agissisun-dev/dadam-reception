@@ -275,7 +275,8 @@ export async function saveEntry(input: SaveEntryInput): Promise<LedgerEntryWithI
       p_staff: input.staff_name,
     });
     if (itemsError) {
-      stockCommitPossible = !/^[0-9A-Z]{5}$/.test(itemsError.code ?? ""); // Only a definite SQL error proves rollback.
+      // SQLSTATE format does not prove rollback (08006/40003 can be completion-unknown).
+      // Preserve the entry on every RPC error; refresh/reconcile instead of destructive cleanup.
       fail("항목·재고 저장", itemsError.message);
     }
     const items = (savedItems ?? []) as LedgerItem[];

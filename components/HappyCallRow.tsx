@@ -64,12 +64,13 @@ export default function HappyCallRow({
   const [smsLocked, setSmsLocked] = useState(false);
 
   const completed = row.status !== "pending";
-  const [completion, setCompletion] = useState<{ last: ContactLog | null; addenda: HappyCallAddendum[] } | null>(null);
+  const [completionState, setCompletionState] = useState<{ rowId: number; value: { last: ContactLog | null; addenda: HappyCallAddendum[] } } | null>(null);
+  // Derive by identity so a reused row never renders another call's notes, even before effects run.
+  const completion = completionState?.rowId === row.id ? completionState.value : null;
   useEffect(() => {
     if (!open || !completed) return;
     let active = true;
-    setCompletion(null);
-    getHappyCallCompletion(row.id).then((value) => { if (active) setCompletion(value); })
+    getHappyCallCompletion(row.id).then((value) => { if (active) setCompletionState({ rowId: row.id, value }); })
       .catch((e: Error) => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [row.id, open, completed]);
@@ -393,7 +394,7 @@ export default function HappyCallRow({
                   <button type="button" className={PRIMARY} disabled={busy || !memo.trim()} onClick={() => run(async () => {
                     await addHappyCallAddendum(row.id, memo, staff);
                     setMemo(""); setMode(null);
-                    try { setCompletion(await getHappyCallCompletion(row.id)); }
+                    try { setCompletionState({ rowId: row.id, value: await getHappyCallCompletion(row.id) }); }
                     catch { setError("추가 기록은 저장됐습니다. 새로고침하여 확인해 주세요. 다시 저장하지 마세요."); }
                   })}>추가 기록 저장</button>
                   <button type="button" className={BTN} disabled={busy} onClick={() => { setMode(null); setMemo(""); }}>취소</button>

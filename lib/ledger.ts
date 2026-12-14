@@ -1,7 +1,6 @@
 import { getSupabase } from "./supabaseClient";
 import { addPrescription, createPatient, findPatientByPhone } from "./patients";
 import { recordIn, recordOut } from "./cabinet";
-import { extractPacks } from "./cabinetRules";
 import { brewTitle } from "./brewRules";
 import { daysFromPacks } from "./packs";
 import { isValidPhone } from "./phone";
@@ -220,6 +219,8 @@ export async function saveEntry(input: SaveEntryInput): Promise<LedgerEntryWithI
   const { data: e, error } = inserted;
   if (error) fail("장부 저장", /day_seq_key/.test(error.message) ? "번호가 겹칩니다. 화면을 새로고침해 주세요." : error.message);
   const entry = e as LedgerEntry;
+  // A lost RPC response may already be committed. Never delete its parent blindly.
+  let stockCommitPossible = false;
 
   try {
     let prescriptionId: number | null = null;
@@ -266,57 +267,24 @@ export async function saveEntry(input: SaveEntryInput): Promise<LedgerEntryWithI
       );
     }
 
-    const rows = [];
-    for (const i of input.items) {
-      let moveId: number | null = null;
-      if (i.group === "cabinet" && i.cabinet_item_id && !i.unknown) {
-        const mv = await recordOut({
-          item_id: i.cabinet_item_id,
-          qty: i.qty,
-          purpose: i.free ? "service" : input.review ? "review" : "sale", // (F) 무상 → 서비스
-          patient_id: patientId,
-          patient_name: name,
-          staff_name: input.staff_name,
-          memo: `장부 ${input.day} #${input.seq}`,
-        });
-        moveId = mv.id;
-      } else if (i.group === "extract" && i.cabinet_item_id && !i.unknown && extractPacks(i.days, i.per_day) > 0) {
-        // 보험약(엑스제) 자동 차감: "오적산2일" → 2일 × 하루 포 수(기본 3) 포 나감 (V15)
-        const mv = await recordOut({
-          item_id: i.cabinet_item_id,
-          qty: extractPacks(i.days, i.per_day),
-          purpose: i.free ? "service" : "sale",
-          patient_id: patientId,
-          patient_name: name,
-          staff_name: input.staff_name,
-          memo: `장부 ${input.day} #${input.seq} ${i.raw}`,
-        });
-        moveId = mv.id;
-      }
-      rows.push({
-        entry_id: entry.id,
-        code: i.code,
-        name: i.name,
-        group: i.group,
-        qty: i.qty,
-        amount: i.amount,
-        days: i.days,
-        split: i.split,
-        raw: i.raw,
-        prescription_id: i.group === "decoction" ? prescriptionId : null,
-        cabinet_move_id: moveId,
-      });
+    stockCommitPossible = true;
+    const { data: savedItems, error: itemsError } = await sb.rpc("append_ledger_items_v24", {
+      p_entry_id: entry.id,
+      p_items: input.items.map((i) => ({ ...i, prescription_id: i.group === "decoction" ? prescriptionId : null })),
+      p_review: input.review,
+      p_staff: input.staff_name,
+    });
+    if (itemsError) {
+      // SQLSTATE format does not prove rollback (08006/40003 can be completion-unknown).
+      // Preserve the entry on every RPC error; refresh/reconcile instead of destructive cleanup.
+      fail("항목·재고 저장", itemsError.message);
     }
-    let items: LedgerItem[] = [];
-    if (rows.length > 0) {
-      const { data, error: e2 } = await sb.from("ledger_items").insert(rows).select("*");
-      if (e2) fail("항목 저장", e2.message);
-      items = (data ?? []) as LedgerItem[];
-    }
+    const items = (savedItems ?? []) as LedgerItem[];
     const { data: full, error: e3 } = await sb.from("ledger_entries").select(ENTRY_SELECT).eq("id", entry.id).single();
     if (e3) fail("장부 다시 읽기", e3.message);
     return { ...(full as LedgerEntryWithItems), items };
   } catch (err) {
+    if (stockCommitPossible) throw new Error("장부 저장 결과를 새로고침해 확인해 주세요. 중복 입력하지 마세요. " + (err instanceof Error ? err.message : ""));
     await sb.from("brew_jobs").delete().eq("ledger_entry_id", entry.id);
     await sb.from("prescriptions").delete().eq("ledger_entry_id", entry.id);
     await sb.from("ledger_entries").delete().eq("id", entry.id);

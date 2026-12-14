@@ -8,8 +8,8 @@ import HappyCallRow from "@/components/HappyCallRow";
 import RecontactPanel from "@/components/RecontactPanel";
 import { RECONTACT_NAME } from "@/lib/recontactRules";
 import { canUseRecontacts } from "@/lib/recontacts";
-import { listOpenHappyCalls } from "@/lib/happyCalls";
-import { bucketHappyCalls } from "@/lib/happyCallRules";
+import { listCompletedHappyCalls, type CompletedHappyCallRow, listOpenHappyCalls } from "@/lib/happyCalls";
+import { bucketHappyCalls, matchesCompletedHappyCall } from "@/lib/happyCallRules";
 import { listTemplates } from "@/lib/templates";
 import { todayISO, weekdayKo } from "@/lib/dates";
 import type { HappyCallRow as Row, Template } from "@/lib/types";
@@ -22,9 +22,20 @@ function groupRows(rows: Row[]): { date: string; rows: Row[] }[] {
 
 function Board() {
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [completedRows, setCompletedRows] = useState<CompletedHappyCallRow[] | null>(null);
+  const [completedError, setCompletedError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [showCompleted, setShowCompleted] = useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [error, setError] = useState<string | null>(null);
   const today = todayISO();
+
+  const loadCompleted = useCallback(() => {
+    setCompletedError(null);
+    listCompletedHappyCalls().then(setCompletedRows).catch((e: Error) => setCompletedError(e.message));
+  }, []);
+
+  useEffect(() => { if (showCompleted) loadCompleted(); }, [showCompleted, loadCompleted]);
 
   const load = useCallback(() => {
     listOpenHappyCalls()
@@ -44,6 +55,19 @@ function Board() {
 
   return (
     <div className="space-y-8">
+      <section className="space-y-3 rounded-lg border border-stone-200 bg-stone-50 p-4">
+        <button type="button" className="font-bold underline" aria-expanded={showCompleted} onClick={() => setShowCompleted((v) => !v)}>완료한 해피콜 찾기 · 추가 기록</button>
+        {showCompleted && <>
+          <p className="text-sm text-stone-600">늦은 답변은 완료한 항목에 추가하세요. 기존 완료 결과·날짜·담당자는 그대로 유지됩니다.</p>
+          <input aria-label="완료한 해피콜 검색" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="환자 이름, 전화번호, 기록 내용, 담당자, 날짜" className="w-full rounded border border-stone-300 px-3 py-2 text-sm" />
+          {completedError ? <p role="alert" className="text-sm text-red-700">{completedError} <button type="button" onClick={loadCompleted} className="underline">다시 불러오기</button></p> : completedRows === null ? <p className="text-sm text-stone-500">완료 기록 불러오는 중…</p> : <>
+            <p className="text-sm text-stone-500">{completedRows.filter((r) => matchesCompletedHappyCall(r, query)).length}건 · 완료일 최신순</p>
+            <div className="max-h-[36rem] space-y-2 overflow-y-auto">
+              {completedRows.filter((r) => matchesCompletedHappyCall(r, query)).sort((a, b) => (b.last?.created_at ?? b.created_at).localeCompare(a.last?.created_at ?? a.created_at)).map((r) => <HappyCallRow key={r.id} row={r} today={today} onDone={loadCompleted} />)}
+            </div>
+          </>}
+        </>}
+      </section>
       <section>
         <h2 className="mb-2 font-bold">오늘 연락할 환자 ({todays.length})</h2>
         {todays.length === 0 && (

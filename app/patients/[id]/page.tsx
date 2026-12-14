@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import AuthGate from "@/components/AuthGate";
 import AppHeader from "@/components/AppHeader";
+import HappyCallRow from "@/components/HappyCallRow";
 import PhoneText from "@/components/PhoneText";
 import PrescriptionForm from "@/components/PrescriptionForm";
 import PatientSmsBox from "@/components/PatientSmsBox";
@@ -464,6 +465,7 @@ function Detail() {
                   .sort((a, b) => a.round - b.round)
                   .map((c) => (
                     <li key={c.id}>
+                      {c.status !== "pending" && <div className="my-2"><HappyCallRow row={{ ...c, prescription: { ...p, patient }, prescription_seq: 0 }} today={todayISO()} onDone={load} /></div>}
                       <span className="rounded bg-stone-200 px-1.5 py-0.5 text-xs">{c.round}차</span> {c.due_date} ·{" "}
                       {ST[c.status]}
                       {c.missed_count > 0 ? ` · 안 받음 ${c.missed_count}회` : ""}

@@ -51,9 +51,9 @@ describe("brew display colors and marks", () => {
       }
     }
   });
-  it("메모는 연한 회색, 지정처방은 노랑(2026-11-16), 완료 일반 칸은 회색", () => {
+  it("메모 사각형은 발효와 같은 빨강, 지정처방 노랑과 일반 완료 회색 유지", () => {
     for (const clinic of ["S", "N"] as const) {
-      expect(brewCardColors(job(1, { clinic, kind: "note" }))).toEqual({ borderWidth: 2, borderLeftWidth: 4, borderColor: "#a8a29e", background: "#fafaf9", color: "#172022" });
+      expect(brewCardColors(job(1, { clinic, kind: "note" }))).toEqual({ borderWidth: 2, borderLeftWidth: 4, borderColor: "#dc2626", background: "#fff1f2", color: "#172022" });
       expect(brewCardColors(job(1, { clinic, kind: "batch" })).background).toBe("#fef9c3");
       const done = job(2, { clinic, status: "done" });
       expect(brewCardColors(done)).toEqual({ borderWidth: 2, borderLeftWidth: 4, borderColor: "#a8a29e", background: "#e7e5e4", color: "#78716c" });
@@ -180,5 +180,26 @@ describe("layoutBrewSections", () => {
     expect(frozenDays).toEqual(days);
     expect(dayCounts(jobs, undefined)).toEqual(before);
     expect(before).toEqual({ brew: 2, press: 1, batch: 1, max: 0 });
+  });
+});
+
+describe("five-day display regression", () => {
+  it("five-day pairs spanning Sunday keep start/mids/end in one lane across weeks", () => {
+    const jobs = [...pair(1, "2026-10-08", "2026-10-10"), ...pair(10, "2026-10-09", "2026-10-13", { fermentation_days: 5, clinic: "N" })];
+    const before = JSON.stringify(jobs);
+    const first = layoutBrewSections(days, jobs).fermented;
+    const next = layoutBrewSections(nextDays, jobs).fermented;
+    expect(rowFor(first, 10)).toBe(rowFor(next, 11));
+    expect(phases(next[rowFor(next, 11)])).toEqual(["mid", "ferment_end", null, null, null, null]);
+    expect(JSON.stringify(jobs)).toBe(before);
+  });
+  it("memo full-card red does not depend on text, clinic or completion", () => {
+    for (const title of ["월차", "택배마감", "탕쌤연차", "탕2쌤출근", "일반1.보험2/발효시작.끝포함1개까지만"]) {
+      for (const clinic of ["S", "N"] as const) {
+        const style = brewCardColors(job(1, { kind: "note", title, clinic, status: "done" }));
+        expect(style.borderColor).toBe("#dc2626");
+        expect(style.background).toBe("#fff1f2");
+      }
+    }
   });
 });

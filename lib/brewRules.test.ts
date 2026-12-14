@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { dayCounts, defaultReceiveDay, fermentEndDay, fermentMidDays, jobLabel, layoutWeek, planJobsFromLedger, weekDays, weekMonday, brewTitle } from "./brewRules";
+import { dayCounts, defaultReceiveDay, fermentEndDay, fermentMidDays, jobLabel, layoutWeek, planJobsFromLedger, weekDays, weekMonday, brewTitle, resizeFermentPair } from "./brewRules";
 import type { BrewJob } from "./types";
 
 describe("주 계산", () => {
@@ -123,5 +123,42 @@ describe("dayCounts", () => {
   });
   it("메모에 한도가 있으면 그날은 그 한도(월차 → 0)", () => {
     expect(dayCounts([mk("note", { max_jobs: 0 })], { weekday: 4, note: "", max_jobs: 4 }).max).toBe(0);
+  });
+});
+
+describe("발효환 5일 regression", () => {
+  const base = { patient_id: null, patient_name: "테스트", day: "2026-12-14", slot: "am" as const, delivery: "courier" as const, region: null, pouch: null, staff_name: "", prescription_id: null, ledger_entry_id: null, title: "발효환", fermented: true, split: null };
+  const persisted = (day: string, kind: BrewJob["kind"], id: number): BrewJob => ({ ...planJobsFromLedger(base)[0], day, kind, id, pair_id: id === 1 ? 2 : 1, status: "planned", done_at: null, done_by: null, created_at: "", updated_at: "" });
+  it("inclusive five-day +4, Sunday endpoint rolls to Monday only", () => {
+    expect(fermentEndDay("2026-12-14", 5)).toBe("2026-12-18");
+    expect(fermentEndDay("2026-12-16", 5)).toBe("2026-12-21");
+    expect(fermentEndDay("2026-12-17", 5)).toBe("2026-12-21");
+    expect(fermentEndDay("2026-12-18", 5)).toBe("2026-12-22");
+    expect(fermentEndDay("2026-12-18")).toBe("2026-12-21");
+  });
+  it("stores duration on both five-day endpoints and unscheduled splits, old ledger stays 3 days", () => {
+    const rows = planJobsFromLedger({ ...base, fermentation_days: 5, split: 2 });
+    expect(rows.map((r) => r.fermentation_days)).toEqual([5, 5, 5]);
+    expect(rows[1]).toMatchObject({ day: "2026-12-18", receive_day: "2026-12-18", pairWithPrev: true });
+    expect(rows[2].day).toBeNull();
+    expect(planJobsFromLedger(base)[1].day).toBe("2026-12-16");
+  });
+  it("explicit 3→5 resize works from either endpoint and with a pair move", () => {
+    const start = persisted("2026-12-14", "ferment_start", 1);
+    const end = persisted("2026-12-16", "ferment_end", 2);
+    const before = JSON.stringify([start, end]);
+    expect(resizeFermentPair(start, end, 5)).toEqual({ jobDay: "2026-12-14", pairDay: "2026-12-18" });
+    expect(resizeFermentPair(end, start, 5)).toEqual({ jobDay: "2026-12-18", pairDay: "2026-12-14" });
+    expect(resizeFermentPair(start, end, 5, "2026-12-16")).toEqual({ jobDay: "2026-12-16", pairDay: "2026-12-21" });
+    expect(resizeFermentPair(start, end, 3)).toEqual({ jobDay: "2026-12-14", pairDay: "2026-12-16" });
+    expect(JSON.stringify([start, end])).toBe(before);
+    expect(() => resizeFermentPair(start, null, 5)).toThrow();
+  });
+  it("missing five-day end still has three intermediate days; actual historical end takes priority", () => {
+    const start = { ...persisted("2026-12-14", "ferment_start", 1), fermentation_days: 5 as const };
+    expect(fermentMidDays([start]).map((m) => m.day)).toEqual(["2026-12-15", "2026-12-16", "2026-12-17"]);
+    const end = persisted("2026-12-16", "ferment_end", 2);
+    expect(fermentMidDays([start, end]).map((m) => m.day)).toEqual(["2026-12-15"]);
+    expect(jobLabel(start)).toContain("발효환시작");
   });
 });

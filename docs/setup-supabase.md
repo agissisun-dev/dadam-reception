@@ -130,3 +130,8 @@
 - `supabase/schema-v19-inventory-final.sql`: 아사이드 트리거·함수·정책 제거(있을 때만) → V15·V17 칸(clinic·unit·per_day) 보장 → 아사이드 v18이 만든 보관 표시·복제 품목(기록 없는 것) 되돌림 → 7칸 조건 → 재고 정책(공통 또는 내 병원) → 물품 신청·잠금 번호를 한 목록으로. 아사이드 SQL을 실행했든 안 했든 한 번 실행하면 된다. 데이터는 지우지 않는다.
 - 이 파일이 `schema-v15-cabinet-kinds.sql`·`schema-v17-cabinet-kinds-2.sql`을 포함하므로 그 둘은 따로 실행하지 않아도 된다. `schema-v16-ledger-red-cells.sql`·`schema-v18-family-phone-refund.sql`은 별개라 여전히 필요.
 
+
+
+## 약대장 5일·공동용품·완료 해피콜 (V23–V25)
+
+CI 통과 후 `schema-v23-brew-five-day.sql`, `schema-v24-ledger-shared-inventory.sql`, `schema-v25-happy-call-addenda.sql` 순으로 적용한 뒤 앱을 배포합니다. 기존 마이그레이션을 재실행하지 마세요. 과거 기록·재고를 소급 보정하지 않습니다. 자세한 범위와 검증은 `docs/clinic-four-fixes-20261214.md`를 참조합니다.
